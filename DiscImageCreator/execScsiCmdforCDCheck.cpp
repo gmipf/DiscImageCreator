@@ -1511,6 +1511,21 @@ static LONG GetOfsOfSecuromDllSig(
 	return MAKELONG(MAKEWORD(lpBuf[i + 82], lpBuf[i + 83]), MAKEWORD(lpBuf[i + 84], lpBuf[i + 85]));
 }
 
+// reads up to uiMaxTransferLength bytes of a cabinet into lpBuf; pCdb keeps its transfer length
+static BOOL ReadSectorsOfCabinet(
+	PCAB_ON_DISC pCab,
+	INT nLBA,
+	UINT uiSize
+) {
+	BYTE byTransferLen = 1;
+	BYTE byRoopLen = 1;
+	BYTE cdb[CDB12GENERIC_LENGTH] = {};
+	memcpy(cdb, pCab->pCdb, sizeof(cdb));
+	SetCommandForTransferLength(pCab->pExecType, pCab->pDevice, cdb, uiSize, &byTransferLen, &byRoopLen);
+	return ExecReadCD(pCab->pExtArg, pCab->pDevice, cdb, nLBA, pCab->lpBuf
+		, (DWORD)byTransferLen * DISC_MAIN_DATA_SIZE, _T(__FUNCTION__), __LINE__);
+}
+
 #ifndef _WIN32
 static int extract_current_entry_to_file(struct archive* a, const char* out_path)
 {
@@ -1541,15 +1556,11 @@ static la_ssize_t ReadCabinetOnDisc(
 		return 0;
 	}
 	const UINT uiSize = pCab->uiLeft < pCab->pDevice->uiMaxTransferLength ? pCab->uiLeft : pCab->pDevice->uiMaxTransferLength;
-	BYTE byTransferLen = 1;
-	BYTE byRoopLen = 1;
-	SetCommandForTransferLength(pCab->pExecType, pCab->pDevice, pCab->pCdb, uiSize, &byTransferLen, &byRoopLen);
-	if (!ExecReadCD(pCab->pExtArg, pCab->pDevice, pCab->pCdb, pCab->nLBA, pCab->lpBuf
-		, (DWORD)byTransferLen * DISC_MAIN_DATA_SIZE, _T(__FUNCTION__), __LINE__)) {
+	if (!ReadSectorsOfCabinet(pCab, pCab->nLBA, uiSize)) {
 		archive_set_error(a, EIO, "Failed to read LBA %d", pCab->nLBA);
 		return -1;
 	}
-	pCab->nLBA += byTransferLen;
+	pCab->nLBA += (INT)((uiSize + DISC_MAIN_DATA_SIZE - 1) / DISC_MAIN_DATA_SIZE);
 	pCab->uiLeft -= uiSize;
 	*buff = pCab->lpBuf;
 	return (la_ssize_t)uiSize;
@@ -1662,6 +1673,117 @@ cleanup:
 	return ret;
 }
 #endif
+
+// libunshield callbacks: the InstallShield cabinets (data1.hdr, data1.cab, data2.cab, ...) are read from the disc,
+// because Windows shows the Joliet names, and pFullNameForExe has the ISO 9660 ones
+static void* IscOpen(const char* filename, const char* modes, void* userdata) {
+	PDISC pDisc = ((PISC_ON_DISC)userdata)->pDisc;
+	PISC_FILE pFile = (PISC_FILE)calloc(1, sizeof(ISC_FILE));
+	if (!pFile) {
+		return NULL;
+	}
+	if (modes[0] == 'w') {
+		pFile->fp = fopen(filename, modes);
+		if (pFile->fp) {
+			return pFile;
+		}
+	}
+	else {
+		// from the last one, because a later session can have a newer file with the same name
+		for (pFile->nIdx = pDisc->PROTECT.nCntForExe - 1; pFile->nIdx >= 0; pFile->nIdx--) {
+			if (!_stricmp(filename, pDisc->PROTECT.pFullNameForExe[pFile->nIdx])) {
+				return pFile;
+			}
+		}
+	}
+	free(pFile);
+	return NULL;
+}
+
+static int IscSeek(void* file, long int offset, int whence, void* userdata) {
+	PISC_FILE pFile = (PISC_FILE)file;
+	if (whence == SEEK_CUR) {
+		offset += pFile->lPos;
+	}
+	else if (whence == SEEK_END) {
+		offset += ((PISC_ON_DISC)userdata)->pDisc->PROTECT.pDataLenForExe[pFile->nIdx];
+	}
+	if (offset < 0) {
+		return -1;
+	}
+	pFile->lPos = offset;
+	return 0;
+}
+
+static long int IscTell(void* file, void*) {
+	return ((PISC_FILE)file)->lPos;
+}
+
+static size_t IscRead(void* ptr, size_t size, size_t n, void* file, void* userdata) {
+	PISC_ON_DISC pIsc = (PISC_ON_DISC)userdata;
+	PCAB_ON_DISC pCab = &pIsc->cab;
+	PISC_FILE pFile = (PISC_FILE)file;
+	// the number of sectors has to fit into one byte, some adapters on Windows allow more
+	const UINT uiMax = min(pCab->pDevice->uiMaxTransferLength, 65536U);
+	const long int lLeft = pIsc->pDisc->PROTECT.pDataLenForExe[pFile->nIdx] - pFile->lPos;
+	const size_t want = min(size * n, lLeft > 0 ? (size_t)lLeft : 0);
+	size_t done = 0;
+	while (done < want) {
+		const INT nLBA = pIsc->pDisc->PROTECT.pExtentPosForExe[pFile->nIdx] + (INT)(pFile->lPos / DISC_MAIN_DATA_SIZE);
+		size_t ofs = (size_t)(pFile->lPos % DISC_MAIN_DATA_SIZE);
+		if (nLBA >= pCab->nLBA && (size_t)(nLBA - pCab->nLBA) * DISC_MAIN_DATA_SIZE + ofs < pCab->uiLeft) {
+			ofs += (size_t)(nLBA - pCab->nLBA) * DISC_MAIN_DATA_SIZE;
+		}
+		else {
+			// read ahead to the end of the file, libunshield asks for a few bytes at a time
+			const size_t rest = (size_t)lLeft - done + ofs;
+			pCab->nLBA = nLBA;
+			pCab->uiLeft = rest < uiMax ? (UINT)rest : uiMax;
+			if (!ReadSectorsOfCabinet(pCab, nLBA, pCab->uiLeft)) {
+				pCab->uiLeft = 0;
+				break;
+			}
+		}
+		const size_t len = min(want - done, pCab->uiLeft - ofs);
+		memcpy((LPBYTE)ptr + done, pCab->lpBuf + ofs, len);
+		pFile->lPos += (long int)len;
+		done += len;
+	}
+	return done / size;
+}
+
+static size_t IscWrite(const void* ptr, size_t size, size_t n, void* file, void*) {
+	return fwrite(ptr, size, n, ((PISC_FILE)file)->fp);
+}
+
+static int IscClose(void* file, void*) {
+	PISC_FILE pFile = (PISC_FILE)file;
+	const int ret = pFile->fp ? fclose(pFile->fp) : 0;
+	free(pFile);
+	return ret;
+}
+
+// no folder to search in: libunshield then asks IscOpen for the name, which ignores the case
+static void* IscOpenDir(const char*, void*) {
+	return NULL;
+}
+
+static const UnshieldIoCallbacks g_IscCallbacks = {
+	IscOpen, IscSeek, IscTell, IscRead, IscWrite, IscClose, IscOpenDir, NULL, NULL
+};
+
+static Unshield* OpenInstallShieldCabinet(PISC_ON_DISC pIsc, LPCCH pszName) {
+	// libunshield uses the name as a format string
+	CHAR szFormat[_MAX_PATH * 2 + 1] = {};
+	for (size_t i = 0; *pszName != '\0' && i < sizeof(szFormat) - 2; pszName++) {
+		szFormat[i++] = *pszName;
+		if (*pszName == '%') {
+			szFormat[i++] = '%';
+		}
+	}
+	return unshield_open2(szFormat, &g_IscCallbacks, pIsc);
+}
+
 #if defined(_WIN32)
 extern "C" UINT CALLBACK CabinetCallback(
 #else
@@ -2001,12 +2123,7 @@ static BOOL ProcessDirectory(
 	return TRUE;
 }
 
-#if defined(__linux__)
-#include <mntent.h>
-#elif defined(__APPLE__) && defined(__MACH__)
-#include <sys/param.h>
-#include <sys/mount.h>
-#endif
+#ifdef _WIN32
 static BOOL GetFullPathWithDrive(
 	PDEVICE pDevice,
 	PDISC pDisc,
@@ -2018,7 +2135,6 @@ static BOOL GetFullPathWithDrive(
 	CHAR filename[_MAX_FNAME] = {};
 	CHAR ext[_MAX_EXT] = {};
 
-#if defined(_WIN32)
 	CHAR FullPathTmp[_MAX_PATH] = {};
 	CHAR drive[_MAX_DRIVE] = {};
 	_snprintf(drive, sizeof(drive), "%c:", pDevice->byDriveLetter);
@@ -2028,75 +2144,8 @@ static BOOL GetFullPathWithDrive(
 	strncpy(FullPathWithDrive, FullPathTmp, FullPathWithDriveLen);
 
 	return TRUE;
-#elif defined(__linux__)
-	char dev_real[PATH_MAX];
-
-	if (!realpath(pDevice->drivepath, dev_real)) {
-		perror("realpath(device)");
-		return FALSE;
-	}
-
-	FILE* fp = setmntent("/proc/self/mounts", "r");
-	if (!fp) {
-		fp = setmntent("/etc/mtab", "r");
-		if (!fp) {
-			perror("setmntent");
-			return FALSE;
-		}
-	}
-
-	struct mntent* ent;
-	while ((ent = getmntent(fp)) != NULL) {
-		char fs_real[PATH_MAX];
-
-		if (!realpath(ent->mnt_fsname, fs_real)) {
-			continue;
-		}
-
-		if (strcmp(fs_real, dev_real) == 0) {
-			_splitpath(pDisc->PROTECT.pFullNameForExe[nIdx], NULL, dir, filename, ext);
-			_makepath(FullPathWithDrive, ent->mnt_dir, dir, filename, ext);
-			FullPathWithDrive[FullPathWithDriveLen - 1] = '\0';
-			endmntent(fp);
-			return TRUE;
-		}
-	}
-
-	endmntent(fp);
-	return FALSE;
-#elif defined(__APPLE__) && defined(__MACH__)
-	char dev_real[PATH_MAX];
-
-	if (!realpath(pDevice->drivepath, dev_real)) {
-		perror("realpath(device)");
-		return FALSE;
-	}
-
-	struct statfs* mnts;
-	int n = getmntinfo(&mnts, MNT_NOWAIT);
-	if (n <= 0) {
-		perror("getmntinfo");
-		return FALSE;
-	}
-
-	for (int i = 0; i < n; ++i) {
-		char fs_real[PATH_MAX];
-
-		if (!realpath(mnts[i].f_mntfromname, fs_real)) {
-			continue;
-		}
-
-		if (strcmp(fs_real, dev_real) == 0) {
-			_splitpath(pDisc->PROTECT.pFullNameForExe[nIdx], NULL, dir, filename, ext);
-			_makepath(FullPathWithDrive, mnts[i].f_mntonname, dir, filename, ext);
-			FullPathWithDrive[FullPathWithDriveLen - 1] = '\0';
-			return FALSE;
-		}
-	}
-
-	return TRUE;
-#endif
 }
+#endif
 
 BOOL ReadCDForCheckingExe(
 	PEXEC_TYPE pExecType,
@@ -2125,12 +2174,17 @@ BOOL ReadCDForCheckingExe(
 			continue;
 		}
 		BOOL bCab = FALSE;
+#ifdef _WIN32
 		CHAR FullPathWithDrive[_MAX_PATH] = {};
 		GetFullPathWithDrive(pDevice, pDisc, n, FullPathWithDrive, sizeof(FullPathWithDrive));
 
 		if (strcasestr(FullPathWithDrive, "directx")) {
 			continue;
 		}
+#else
+		// there is no path to the files, they are read from the disc
+		LPCCH FullPathWithDrive = pDisc->PROTECT.pFullNameForExe[n];
+#endif
 
 		if (strcasestr(pDisc->PROTECT.pNameForExe[n], ".CAB") ||
 			strcasestr(pDisc->PROTECT.pNameForExe[n], ".HDR")) {
@@ -2143,9 +2197,8 @@ BOOL ReadCDForCheckingExe(
 			
 			if (!strncmp((LPCCH)&lpBuf[0], "MSCF", 4)) {
 #ifndef _WIN32
-				// FullPathWithDrive is empty when the disc isn't mounted: skip the DirectX cabinets by their path on
-				// the disc, as Windows does above
-				if (pExtArg->byMicroSoftCabFile && strcasestr(pDisc->PROTECT.pFullNameForExe[n], "directx")) {
+				// skip the DirectX cabinets, as Windows does above
+				if (pExtArg->byMicroSoftCabFile && strcasestr(FullPathWithDrive, "directx")) {
 					continue;
 				}
 #endif
@@ -2173,8 +2226,6 @@ BOOL ReadCDForCheckingExe(
 						, pDisc->PROTECT.pExtentPosForExe[n], (UINT)pDisc->PROTECT.pDataLenForExe[n] };
 					const INT nCabRet = MySetupIterateCabinetA(pDisc->PROTECT.pFullNameForExe[n]
 						, &cab, (MY_PSP_FILE_CALLBACK)CabinetCallback, szTmpPath);
-					// the cabinet reads changed the transfer length
-					SetCommandForTransferLength(pExecType, pDevice, pCdb, uiSize, &byTransferLen, &byRoopLen);
 					if (nCabRet == -1) {
 						OutputErrorString("Failed to MySetupIterateCabinetA, file: %" CHARWIDTH "s\n", FullPathWithDrive);
 						continue;
@@ -2218,7 +2269,8 @@ BOOL ReadCDForCheckingExe(
 					OutputErrorString("Failed to FILE_CREATE, file: %" CHARWIDTH "s\n", FullPathWithDrive);
 					continue;
 				}
-				Unshield* u = unshield_open(FullPathWithDrive);
+				ISC_ON_DISC isc = { { pExecType, pExtArg, pDevice, pCdb, lpBuf, 0, 0 }, pDisc };
+				Unshield* u = OpenInstallShieldCabinet(&isc, pDisc->PROTECT.pFullNameForExe[n]);
 				if (!u) {
 					OutputErrorString("failed to open %" CHARWIDTH "s\n", FullPathWithDrive);
 					continue;
