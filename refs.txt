@@ -1,3 +1,2 @@
 ffbaeffb2783e6261f1402d28a047f387ebd507e master
-d2e31d5c14218583d9491082621a39d386a2185b installshield-from-disc
-efbb3d7648ca024b258710f403ab25149c186be9 master with utf16-names and installshield
+6c245fd5b0b4e02db682167c3bc01ea2eb0a5af4 check-c2-rereading
