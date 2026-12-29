@@ -1,0 +1,63 @@
+name: MSVC test build
+# Builds every commit listed in refs.txt the way the Windows release is built (v141_xp), and with the current toolset
+on:
+  push:
+    branches: [msvc-build]
+permissions:
+  contents: read
+jobs:
+  list:
+    runs-on: ubuntu-latest
+    outputs:
+      refs: ${{ steps.r.outputs.refs }}
+    steps:
+      - uses: actions/checkout@v4
+      - id: r
+        run: echo "refs=$(grep -oE '^[0-9a-f]{40}' refs.txt | jq -Rsc 'split("\n") | map(select(. != ""))')" >> "$GITHUB_OUTPUT"
+  build:
+    needs: list
+    runs-on: windows-2022
+    timeout-minutes: 60
+    strategy:
+      fail-fast: false
+      matrix:
+        ref: ${{ fromJSON(needs.list.outputs.refs) }}
+        toolset: [v141_xp, v143]
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ matrix.ref }}
+      - name: Install the v141_xp toolset
+        if: matrix.toolset == 'v141_xp'
+        shell: pwsh
+        run: |
+          $vs = & "${env:ProgramFiles(x86)}\Microsoft Visual Studio\Installer\vswhere.exe" -latest -property installationPath
+          $a = 'modify','--installPath',"`"$vs`"",'--add','Microsoft.VisualStudio.Component.VC.v141.x86.x64','--add','Microsoft.VisualStudio.Component.VC.v141.ATL','--add','Microsoft.VisualStudio.Component.WinXP','--quiet','--norestart','--nocache'
+          $p = Start-Process "${env:ProgramFiles(x86)}\Microsoft Visual Studio\Installer\setup.exe" -ArgumentList $a -Wait -PassThru
+          "installer exit code $($p.ExitCode)"
+          if ($p.ExitCode -notin 0,3010) { exit 1 }
+      - name: Build
+        shell: pwsh
+        run: |
+          $vs = & "${env:ProgramFiles(x86)}\Microsoft Visual Studio\Installer\vswhere.exe" -latest -property installationPath
+          $vcvars = "$vs\VC\Auxiliary\Build\vcvars32.bat"
+          Set-Content DiscImageCreator\buildDateTime.h '#pragma once','#define BUILD_DATE "20000101"','#define BUILD_TIME "000000"' -Encoding ASCII
+          git clone -q --depth 1 --branch v1.3.1 https://github.com/madler/zlib "$env:RUNNER_TEMP\zlib"
+          Push-Location "$env:RUNNER_TEMP\zlib"
+          cmd /c "call `"$vcvars`" >nul && nmake /nologo -f win32\Makefile.msc" | Select-Object -Last 3
+          Pop-Location
+          $env:CL = "/I`"$env:RUNNER_TEMP\zlib`""
+          $env:LINK = "/LIBPATH:`"$env:RUNNER_TEMP\zlib`" zlib.lib"
+          $bad = 0
+          foreach ($c in 'Release_ANSI','Release') {
+            $log = "$env:RUNNER_TEMP\$c.log"
+            cmd /c "call `"$vcvars`" >nul && msbuild DiscImageCreator.sln /m /nologo /t:Rebuild /p:Configuration=$c /p:Platform=Win32 /p:PlatformToolset=${{ matrix.toolset }} /p:WindowsTargetPlatformVersion=10.0 /v:m" > $log 2>&1
+            $rc = $LASTEXITCODE
+            if ($rc) { $bad = 1 }
+            $w = Select-String -Path $log -Pattern ' warning (C|LNK|MSB)\d+' | ForEach-Object { ($_.Line -replace '^\s*(\d+>)?','' -replace '\(\d+(,\d+)?\)','' -replace ' \[.*$','' -replace '^.*DiscImageCreator\\DiscImageCreator\\','').Trim() } | Sort-Object -Unique
+            "RESULT ${{ matrix.ref }} ${{ matrix.toolset }} $c rc=$rc warnings=$($w.Count)"
+            $w | ForEach-Object { "WARN $c $_" }
+            Select-String -Path $log -Pattern ' error [A-Z]+\d+' | Select-Object -First 20 | ForEach-Object { "ERR $c $($_.Line.Trim())" }
+          }
+          Get-ChildItem -Recurse -Filter DiscImageCreator.exe | ForEach-Object { "EXE $($_.FullName.Replace($PWD.Path,'')) $($_.Length)" }
+          exit $bad
