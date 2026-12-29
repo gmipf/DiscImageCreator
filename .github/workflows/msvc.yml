@@ -3,6 +3,9 @@ name: MSVC test build
 on:
   push:
     branches: [msvc-build]
+concurrency:
+  group: msvc-build
+  cancel-in-progress: true
 permissions:
   contents: read
 jobs:
@@ -42,7 +45,7 @@ jobs:
           $vs = & "${env:ProgramFiles(x86)}\Microsoft Visual Studio\Installer\vswhere.exe" -latest -property installationPath
           $vcvars = "$vs\VC\Auxiliary\Build\vcvars32.bat"
           Set-Content DiscImageCreator\buildDateTime.h '#pragma once','#define BUILD_DATE "20000101"','#define BUILD_TIME "000000"' -Encoding ASCII
-          git clone -q --depth 1 --branch v1.3.1 https://github.com/madler/zlib "$env:RUNNER_TEMP\zlib"
+          git clone -q --depth 1 --branch v1.4 https://github.com/madler/zlib "$env:RUNNER_TEMP\zlib"
           Push-Location "$env:RUNNER_TEMP\zlib"
           cmd /c "call `"$vcvars`" >nul && nmake /nologo -f win32\Makefile.msc" | Select-Object -Last 3
           Pop-Location
