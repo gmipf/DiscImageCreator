@@ -14,7 +14,7 @@ jobs:
     outputs:
       refs: ${{ steps.r.outputs.refs }}
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v5
       - id: r
         run: echo "refs=$(grep -oE '^[0-9a-f]{40}' refs.txt | jq -Rsc 'split("\n") | map(select(. != ""))')" >> "$GITHUB_OUTPUT"
   build:
@@ -27,7 +27,7 @@ jobs:
         ref: ${{ fromJSON(needs.list.outputs.refs) }}
         toolset: [v141_xp, v143]
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v5
         with:
           ref: ${{ matrix.ref }}
       - name: Install the v141_xp toolset
@@ -49,7 +49,15 @@ jobs:
           Push-Location "$env:RUNNER_TEMP\zlib"
           cmd /c "call `"$vcvars`" >nul && nmake /nologo -f win32\Makefile.msc" | Select-Object -Last 3
           Pop-Location
-          $env:CL = "/I`"$env:RUNNER_TEMP\zlib`""
+          $inc = @("$env:RUNNER_TEMP\zlib")
+          if ('${{ matrix.toolset }}' -eq 'v141_xp') {
+            # the Windows 7.1A SDK has no ntddcdrm.h, the AppVeyor build takes it from the same place
+            $sdk = Get-ChildItem "$vs\SDK\ScopeCppSDK" -Recurse -Filter ntddcdrm.h | Select-Object -First 1
+            if (!$sdk) { $sdk = Get-ChildItem "${env:ProgramFiles(x86)}\Windows Kits\10\Include" -Recurse -Filter ntddcdrm.h | Select-Object -First 1 }
+            "SDK $($sdk.FullName)"
+            $inc = @($sdk.DirectoryName, (Join-Path $sdk.Directory.Parent.FullName 'um')) + $inc
+          }
+          $env:CL = ($inc | ForEach-Object { "/I`"$_`"" }) -join ' '
           $env:LINK = "/LIBPATH:`"$env:RUNNER_TEMP\zlib`" zlib.lib"
           $bad = 0
           foreach ($c in 'Release_ANSI','Release') {
