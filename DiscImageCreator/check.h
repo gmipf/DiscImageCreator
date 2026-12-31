@@ -88,6 +88,10 @@ BOOL IsEnoughDiskSpaceForDump(
 	_TCHAR* pszPath
 );
 
+VOID OutputDiskSpaceWarning(
+	ULONGLONG ui64ImageSize
+);
+
 BOOL IsValidMainDataHeader(
 	LPBYTE lpBuf
 );

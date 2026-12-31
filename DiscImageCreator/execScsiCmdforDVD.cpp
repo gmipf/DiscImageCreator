@@ -328,6 +328,7 @@ BOOL ReadDVD(
 			nLast = nLastLBA;
 			nTotalLength = nLastLBA;
 		}
+		OutputDiskSpaceWarning((ULONGLONG)(nTotalLength - nStart) * DISC_MAIN_DATA_SIZE);
 
 		for (INT nLBA = nStart; nLBA < nLast; nLBA += (INT)transferLen.AsULong) {
 			if (IsXbox(pExecType)) {

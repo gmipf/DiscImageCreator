@@ -549,6 +549,10 @@ VOID SupportIndex0InTrack1(
 	}
 }
 
+#define ALL_LOGS_FILE_SIZE 1000000000
+
+static ULONGLONG s_ui64FreeSpace = 0;
+
 BOOL IsEnoughDiskSpaceForDump(
 	PEXEC_TYPE pExecType,
 	PDISC pDisc,
@@ -571,12 +575,11 @@ BOOL IsEnoughDiskSpaceForDump(
 		"\tSpace: %14llu bytes\n"
 		, pszPath, ui64Total.QuadPart, ui64Used.QuadPart, ui64Avail.QuadPart
 	);
-	CONST INT nAllLogsFileSize = 1000000000;
-	if ((IsCDorRelatedDisc(pExecType, pDisc) && ui64Avail.QuadPart > (ULONGLONG)(pDisc->SCSI.nAllLength * 3 + nAllLogsFileSize)) ||
-		(IsDVDorRelatedDisc(pDisc) && ui64Avail.QuadPart > (ULONGLONG)(pDisc->SCSI.nAllLength + nAllLogsFileSize)) ||
-		(IsBDorRelatedDisc(pDisc) && ui64Avail.QuadPart > (ULONGLONG)(pDisc->SCSI.nAllLength + nAllLogsFileSize))
-		) {
-		OutputString("\t => There is enough disk space for dumping\n");
+	s_ui64FreeSpace = ui64Avail.QuadPart;
+	// the size of the disc isn't always known yet, OutputDiskSpaceWarning checks it later
+	if ((IsCDorRelatedDisc(pExecType, pDisc) || IsDVDorRelatedDisc(pDisc) || IsBDorRelatedDisc(pDisc)) &&
+		ui64Avail.QuadPart > ALL_LOGS_FILE_SIZE) {
+		OutputString("\t => There is enough disk space to start dumping\n");
 		bRet = TRUE;
 	}
 	else if (*pExecType == fd || *pExecType == disk) {
@@ -586,6 +589,17 @@ BOOL IsEnoughDiskSpaceForDump(
 		OutputString("\t => There is not enough disk space for dumping\n");
 	}
 	return bRet;
+}
+
+VOID OutputDiskSpaceWarning(
+	ULONGLONG ui64ImageSize
+) {
+	CONST ULONGLONG ui64Needed = ui64ImageSize + ALL_LOGS_FILE_SIZE;
+	// 0: IsEnoughDiskSpaceForDump wasn't called
+	if (s_ui64FreeSpace != 0 && s_ui64FreeSpace < ui64Needed) {
+		OutputString("[WARNING] There may not be enough disk space for dumping. About %llu bytes are needed, %llu bytes are free\n"
+			, ui64Needed, s_ui64FreeSpace);
+	}
 }
 
 BOOL IsValidMainDataHeader(

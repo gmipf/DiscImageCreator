@@ -375,6 +375,10 @@ static int execForDumping(PEXEC_TYPE pExecType, PEXT_ARG pExtArg, _TCHAR* pszFul
 						}
 					}
 
+					if (*pExecType == cd || *pExecType == swap) {
+						// .scm, .img and the .bin files
+						OutputDiskSpaceWarning((ULONGLONG)pDisc->SCSI.nAllLength * CD_RAW_SECTOR_SIZE * 3);
+					}
 					if (*pExecType == cd) {
 #ifdef TEST
 						BYTE aSrcBuf[2352] = {};
@@ -448,6 +452,10 @@ static int execForDumping(PEXEC_TYPE pExecType, PEXT_ARG pExtArg, _TCHAR* pszFul
 					}
 					if (bRet) {
 						if (pExtArg->byRawDump) {
+							if (!pExtArg->byRange && !pExtArg->byResume && !pExtArg->byFix) {
+								// .raw and .iso
+								OutputDiskSpaceWarning((ULONGLONG)pDisc->SCSI.nAllLength * (DVD_RAW_SECTOR_SIZE_2064 + DISC_MAIN_DATA_SIZE));
+							}
 							while (1) {
 								if (pExtArg->byFix) {
 									pDisc->DVD.fixNum = s_uiFix;
@@ -520,6 +528,7 @@ static int execForDumping(PEXEC_TYPE pExecType, PEXT_ARG pExtArg, _TCHAR* pszFul
 					if (!IsEnoughDiskSpaceForDump(pExecType, pDisc, szPath)) {
 						throw FALSE;
 					}
+					OutputDiskSpaceWarning((ULONGLONG)pDisc->SCSI.nAllLength * DISC_MAIN_DATA_SIZE);
 					bRet = ReadSACD(pExtArg, pDevice, pDisc, pszFullPath, &hash);
 				}
 			}
