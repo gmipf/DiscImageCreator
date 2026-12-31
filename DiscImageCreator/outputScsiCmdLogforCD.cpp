@@ -677,7 +677,7 @@ VOID OutputResourceDirectory(
 		, pTab, res->NumberOfNamedEntries, pTab, res->NumberOfIdEntries
 	);
 
-	for (WORD i = 0; i < res->NumberOfIdEntries; i++) {
+	for (UINT i = 0; i < (UINT)res->NumberOfNamedEntries + res->NumberOfIdEntries; i++) {
 		stTmpOfs = uiOfs + uiOfsToDir + sizeof(IMAGE_RESOURCE_DIRECTORY) + sizeof(IMAGE_RESOURCE_DIRECTORY_ENTRY) * i;
 		if (stBufSize < stTmpOfs) {
 			OutputVolDescLog("Offset is over the bufsize [%zu < %zu][L:%d]\n", stBufSize, stTmpOfs, __LINE__);
@@ -692,7 +692,7 @@ VOID OutputResourceDirectory(
 		PIMAGE_RESOURCE_DIRECTORY_ENTRY dir = &dirEntry;
 		if (dir->DataIsDirectory) {
 			OutputVolDescLog(
-				"%s========== IMAGE_RESOURCE_DIRECTORY_ENTRY %d ==========\n", pTab, i + 1
+				"%s========== IMAGE_RESOURCE_DIRECTORY_ENTRY %u ==========\n", pTab, i + 1
 			);
 		}
 		else {
@@ -705,15 +705,16 @@ VOID OutputResourceDirectory(
 			stTmpOfs = uiOfs + dir->NameOffset;
 			if (stBufSize < stTmpOfs + sizeof(WORD)) {
 				OutputVolDescLog("Offset is over the bufsize [%zu < %zu][L:%d]\n", stBufSize, stTmpOfs, __LINE__);
-				return;
 			}
-			// the length comes first, then the name without a terminator
-			const size_t nameLen = ReadUtf16LE(&lpBuf[stTmpOfs]);
-			stTmpOfs += sizeof(WORD);
-			const size_t maxLen = (stBufSize - stTmpOfs) / sizeof(WORD);
-			OutputVolDescLog("%s\t                 Name: %08x (", pTab, (UINT)dir->Name);
-			OutputVolDescUtf16LE(&lpBuf[stTmpOfs], nameLen < maxLen ? nameLen : maxLen);
-			OutputVolDescLog(")\n");
+			else {
+				// the length comes first, then the name without a terminator
+				const size_t nameLen = ReadUtf16LE(&lpBuf[stTmpOfs]);
+				stTmpOfs += sizeof(WORD);
+				const size_t maxLen = (stBufSize - stTmpOfs) / sizeof(WORD);
+				OutputVolDescLog("%s\t                 Name: %08x (", pTab, (UINT)dir->Name);
+				OutputVolDescUtf16LE(&lpBuf[stTmpOfs], nameLen < maxLen ? nameLen : maxLen);
+				OutputVolDescLog(")\n");
+			}
 		}
 		else {
 			OutputVolDescLog(
@@ -724,20 +725,23 @@ VOID OutputResourceDirectory(
 			OutputVolDescLog(
 				"%s\t    OffsetToDirectory: %08x\n", pTab, (UINT)dir->OffsetToDirectory);
 			size_t idx = _tcslen(&pTab[0]);
-			pTab[idx] = _T('\t');
-			OutputResourceDirectory(lpBuf, stBufSize, uiResourceVirtualAddress, uiOfs, dir->OffsetToDirectory, pszFileVer, pTab);
-			pTab[idx] = 0;
+			// Windows uses only 3 levels (type, name and language), and a damaged entry can point back to an upper one
+			if (idx < 3) {
+				pTab[idx] = _T('\t');
+				OutputResourceDirectory(lpBuf, stBufSize, uiResourceVirtualAddress, uiOfs, dir->OffsetToDirectory, pszFileVer, pTab);
+				pTab[idx] = 0;
+			}
 		}
 		else {
 			stTmpOfs = uiOfs + dir->OffsetToData;
 			if (stBufSize < stTmpOfs) {
 				OutputVolDescLog("Offset is over the bufsize [%zu < %zu][L:%d]\n", stBufSize, stTmpOfs, __LINE__);
-				return;
+				continue;
 			}
 			IMAGE_RESOURCE_DATA_ENTRY dataEntry = {};
 			if (stTmpOfs > stBufSize ||
 				stBufSize - stTmpOfs < sizeof(dataEntry)) {
-				return;
+				continue;
 			}
 			memcpy(&dataEntry, lpBuf + stTmpOfs, sizeof(dataEntry));
 			PIMAGE_RESOURCE_DATA_ENTRY data = &dataEntry;
@@ -751,7 +755,7 @@ VOID OutputResourceDirectory(
 			stTmpOfs = uiOfs + data->OffsetToData - uiResourceVirtualAddress;
 			if (stBufSize < stTmpOfs) {
 				OutputVolDescLog("Offset is over the bufsize [%zu < %zu][L:%d]\n", stBufSize, stTmpOfs, __LINE__);
-				return;
+				continue;
 			}
 			PFILE_VERSIONINFO finfo = (PFILE_VERSIONINFO)&lpBuf[stTmpOfs];
 			if (stBufSize - stTmpOfs >= sizeof(FILE_VERSIONINFO) &&
@@ -761,7 +765,7 @@ VOID OutputResourceDirectory(
 					stTmpOfs = uiOfs + data->OffsetToData - uiResourceVirtualAddress + sizeof(FILE_VERSIONINFO) + stOfs;
 					if (stBufSize < stTmpOfs + sizeof(String)) {
 						OutputVolDescLog("Offset is over the bufsize [%zu < %zu][L:%d]\n", stBufSize, stTmpOfs, __LINE__);
-						return;
+						break;
 					}
 					PString pstr = (PString)&lpBuf[stTmpOfs];
 					const BYTE* key = (const BYTE*)pstr->szKey;
