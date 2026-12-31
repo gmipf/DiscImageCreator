@@ -1,2 +1,2 @@
 f929aa2eaa3bdefa14cfc23acf9cf9653161c1b9 master
-f83f864bc9cd8754cc5785b8cc65ae77a0c0c80a installshield-3
+387eab28ada7358850aa481d207101e70bb98501 installshield-4
