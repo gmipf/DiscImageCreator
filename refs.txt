@@ -1,2 +1,2 @@
-f590ed7d74d5cb5ab6e7de30b0cc184412122d5f master
-0761124b4c55d038e79b2a2c02966efe6d750225 show-missing-resources
+f929aa2eaa3bdefa14cfc23acf9cf9653161c1b9 master
+99e9598cff1ec4938dec08c9951ad092d07f6c92 installshield-from-disc
