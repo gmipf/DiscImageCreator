@@ -677,7 +677,7 @@ VOID OutputResourceDirectory(
 		, pTab, res->NumberOfNamedEntries, pTab, res->NumberOfIdEntries
 	);
 
-	for (WORD i = 0; i < res->NumberOfIdEntries; i++) {
+	for (UINT i = 0; i < (UINT)res->NumberOfNamedEntries + res->NumberOfIdEntries; i++) {
 		stTmpOfs = uiOfs + uiOfsToDir + sizeof(IMAGE_RESOURCE_DIRECTORY) + sizeof(IMAGE_RESOURCE_DIRECTORY_ENTRY) * i;
 		if (stBufSize < stTmpOfs) {
 			OutputVolDescLog("Offset is over the bufsize [%zu < %zu][L:%d]\n", stBufSize, stTmpOfs, __LINE__);
@@ -692,7 +692,7 @@ VOID OutputResourceDirectory(
 		PIMAGE_RESOURCE_DIRECTORY_ENTRY dir = &dirEntry;
 		if (dir->DataIsDirectory) {
 			OutputVolDescLog(
-				"%s========== IMAGE_RESOURCE_DIRECTORY_ENTRY %d ==========\n", pTab, i + 1
+				"%s========== IMAGE_RESOURCE_DIRECTORY_ENTRY %u ==========\n", pTab, i + 1
 			);
 		}
 		else {
@@ -724,9 +724,12 @@ VOID OutputResourceDirectory(
 			OutputVolDescLog(
 				"%s\t    OffsetToDirectory: %08x\n", pTab, (UINT)dir->OffsetToDirectory);
 			size_t idx = _tcslen(&pTab[0]);
-			pTab[idx] = _T('\t');
-			OutputResourceDirectory(lpBuf, stBufSize, uiResourceVirtualAddress, uiOfs, dir->OffsetToDirectory, pszFileVer, pTab);
-			pTab[idx] = 0;
+			// There are only 3 levels (type, name and language), but a damaged entry can point back to an upper one
+			if (idx < 3) {
+				pTab[idx] = _T('\t');
+				OutputResourceDirectory(lpBuf, stBufSize, uiResourceVirtualAddress, uiOfs, dir->OffsetToDirectory, pszFileVer, pTab);
+				pTab[idx] = 0;
+			}
 		}
 		else {
 			stTmpOfs = uiOfs + dir->OffsetToData;
